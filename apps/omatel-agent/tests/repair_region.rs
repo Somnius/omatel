@@ -59,6 +59,15 @@ fn report_refuse_apply() {
     let (ok, text) = run(&[]);
     assert!(ok, "{text}");
     assert!(text.contains("Region: GR\nTo move: 1\nTo merge: 0\n"));
+    assert!(text.contains("also valid US numbers: 1\n"), "{text}");
+    // The apps need the setting; it goes quiet once that is there.
+    assert!(text.contains("set region = \"GR\""), "{text}");
+    let settings = dir.path().join("omatel/settings.toml");
+    std::fs::write(&settings, "region = \"GR\"\n").unwrap();
+    let (ok, text) = run(&[]);
+    assert!(ok && text.contains("To move: 1\n"), "{text}");
+    assert!(!text.contains("No region is set"), "{text}");
+    std::fs::remove_file(&settings).unwrap();
     assert!(find(0));
     // --apply is refused then, and --show without a terminal always.
     let (ok, text) = run(&["--apply"]);
@@ -70,6 +79,7 @@ fn report_refuse_apply() {
 
     let (ok, text) = run(&["--apply"]);
     assert!(ok && text.contains("Moved: 1\n"), "{text}");
+    assert!(text.contains("set region = \"GR\""), "{text}");
     let store = MessageStore::open(&db).unwrap();
     assert_eq!(store.find_conversation(KEYS[0]).unwrap(), None);
     assert!(store.find_conversation(KEYS[1]).unwrap().is_some());

@@ -49,6 +49,14 @@ pub struct Rekey {
     pub to: String,
 }
 
+impl Rekey {
+    /// The number exists in the US or Canada too. On a phone that was used
+    /// with a SIM from there it may be right as it is; nothing stored says.
+    pub fn valid_us(&self) -> bool {
+        number::to_valid_e164(&self.raw, "US").is_some()
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RegionPlan {
     /// Get the right key.
@@ -62,6 +70,12 @@ pub struct RegionPlan {
 impl RegionPlan {
     pub fn nothing_to_do(&self) -> bool {
         self.moves.is_empty() && self.merges.is_empty()
+    }
+
+    /// How many of those to move or merge could be US numbers after all.
+    pub fn valid_us(&self) -> usize {
+        let all = self.moves.iter().chain(&self.merges);
+        all.filter(|r| r.valid_us()).count()
     }
 }
 
@@ -170,9 +184,12 @@ fn back_up(conn: &Connection, to: &Path) -> Result<()> {
     })
 }
 
+fn digits(raw: &str) -> String {
+    raw.chars().filter(char::is_ascii_digit).collect()
+}
+
 fn has_country_code(raw: &str) -> bool {
-    let digits: String = raw.chars().filter(char::is_ascii_digit).collect();
-    raw.contains(['+', '＋']) || digits.starts_with("00")
+    raw.contains(['+', '＋']) || digits(raw).starts_with("00")
 }
 
 fn plan(conn: &Connection, region: &str) -> Result<RegionPlan> {
@@ -212,7 +229,10 @@ fn plan(conn: &Connection, region: &str) -> Result<RegionPlan> {
             Some(to) if to != r.from => r.to = to,
             _ => continue,
         }
-        if !texted {
+        // US networks also give 1 and ten digits, without the plus: that
+        // can be a whole US number or a national one here.
+        let whole_us_number = r.from.strip_prefix('+') == Some(digits(&r.raw).as_str());
+        if !texted || whole_us_number {
             plan.unclear.push(r);
         } else if find(conn, &r.to)?.is_some() || plan.moves.iter().any(|m| m.to == r.to) {
             plan.merges.push(r);
@@ -547,6 +567,36 @@ mod tests {
         assert_eq!(db.repair(), [0, 0, 0]);
         assert_eq!(db.dump(), before);
         assert!(db.copies().is_empty());
+    }
+
+    #[test]
+    fn leaves_a_us_number_given_with_its_1_but_no_plus() {
+        // Valid in the US, and as a national number in Austria.
+        let db = Db::new();
+        let raw = "12025550100";
+        assert_eq!(number::normalize(raw, "US"), "+12025550100");
+        db.text("+12025550100", raw, "a", 1);
+        let before = db.dump();
+        let p = plan_region_repair(&db.path(), "AT").unwrap();
+        assert_eq!(counts(&p), [0, 0, 1]);
+        assert_eq!(p.unclear[0].to, "+4312025550100");
+        let (p, copy) = repair_region(&db.path(), "AT").unwrap();
+        assert_eq!((counts(&p), copy), ([0, 0, 1], None));
+        assert_eq!(db.dump(), before);
+    }
+
+    #[test]
+    fn counts_the_numbers_that_are_valid_in_the_us_too() {
+        let db = Db::new();
+        db.text(FIXED[1], FIXED[0], "a", 1);
+        db.text(MOBILE[1], MOBILE[0], "b", 2);
+        let p = plan_region_repair(&db.path(), "GR").unwrap();
+        assert_eq!((counts(&p), p.valid_us()), ([2, 0, 0], 1));
+        // One to merge counts as well.
+        db.text(FIXED[2], FIXED[0], "c", 3);
+        let p = plan_region_repair(&db.path(), "GR").unwrap();
+        assert_eq!((counts(&p), p.valid_us()), ([1, 1, 0], 1));
+        assert!(p.merges[0].valid_us() && !p.moves[0].valid_us());
     }
 
     #[test]

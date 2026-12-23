@@ -23,7 +23,8 @@ pub fn run(args: &Args) -> anyhow::Result<()> {
         anyhow::bail!("--show prints phone numbers: it only works in a terminal");
     }
     let db = omatel_store::data_dir().join("messages.db");
-    let region = Settings::load().region(number::default_region);
+    let settings = Settings::load();
+    let region = settings.region(number::default_region);
     println!("Region: {region}");
     if region == "US" {
         println!("Nothing to do in this region.");
@@ -43,12 +44,18 @@ pub fn run(args: &Args) -> anyhow::Result<()> {
         println!("{label}: {}", list.len());
         if args.show {
             for r in list {
-                println!("  {}: {} -> {}", r.raw, r.from, r.to);
+                let us = if r.valid_us() {
+                    " (also a valid US number)"
+                } else {
+                    ""
+                };
+                println!("  {}: {} -> {}{us}", r.raw, r.from, r.to);
             }
         }
     };
     section(if done { "Moved" } else { "To move" }, &plan.moves);
     section(if done { "Merged" } else { "To merge" }, &plan.merges);
+    println!("Of these, also valid US numbers: {}", plan.valid_us());
     section("Left alone, not clear", &plan.unclear);
     if let Some(copy) = copy {
         println!("The messages as they were: {}", copy.display());
@@ -56,6 +63,15 @@ pub fn run(args: &Args) -> anyhow::Result<()> {
         println!("Nothing to do.");
     } else {
         println!("Nothing changed. Add --apply to do it.");
+    }
+    // `region()` takes the setting only when it has two letters.
+    if !plan.nothing_to_do() && settings.region.len() != 2 {
+        println!(
+            "No region is set in {}. Older versions of Messages and Phone don't use the \
+             time zone and can start a new conversation under the wrong number: set \
+             region = \"{region}\" there.",
+            omatel_api::settings::path().display()
+        );
     }
     Ok(())
 }

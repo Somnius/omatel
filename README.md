@@ -90,8 +90,13 @@ omatel-agent repair-region
 This changes nothing. It prints the region and counts the conversations to
 move, to merge into one that already has the right number, and to leave
 alone. Add `--show` to list them with their numbers (in a terminal only).
-Check that the region is yours; if not, set `region` in `settings.toml`.
-Then close Messages and run:
+Check that the region is yours.
+
+First set your country in `~/.config/omatel/settings.toml`, for example
+`region = "GR"`, or update Messages and Phone to versions built on this
+omatel. Older ones read the setting but not the time zone: without it they
+can start a new conversation under the US number for the same person, which
+this command then leaves alone. Then close Messages and run:
 
 ```
 systemctl --user stop omatel-agent
@@ -99,6 +104,11 @@ omatel-agent repair-region --apply
 systemctl --user start omatel-agent
 ```
 
+- If this phone was ever used with a US or Canadian SIM, conversations from
+  then can be with real US numbers. The report counts the ones to move or
+  merge that are also valid US numbers, and `--show` marks them. Many
+  numbers are valid in both countries, so look at who they are: if one is
+  really a US number, don't use `--apply`, which moves them all.
 - It refuses to run while the agent or an app has the messages open. If
   something started the agent again, stop it and repeat.
 - It first copies the messages to `messages-before-repair-<time>.db` in
@@ -108,7 +118,10 @@ systemctl --user start omatel-agent
   rename the copy to `messages.db`.
 - Conversations you started yourself, imported ones, and ones whose first
   message was deleted are left alone: what is stored doesn't show whose
-  number it is. A number that came with its country code never moves.
+  number it is. A number that came with `+` or `00`, or as 1 and ten digits
+  (a whole US number), never moves.
+- No message is deleted. A text that the modem handed over again after the
+  update is stored twice, and shows twice in the merged conversation.
 - The call log and the block list are not changed. Old calls keep the US
   number. A number you blocked without its country code may need blocking
   again.
