@@ -76,6 +76,43 @@ an x86_64 laptop (see [docs/development.md](docs/development.md)).
 | Settings | `~/.config/omatel/settings.toml` |
 | Logs | `journalctl -t omatel-agent`, `-t omaphone`, `-t omamessages` (states only, never numbers or text) |
 
+## Messages stored under the wrong number
+
+Earlier versions read a number without a country code as a US one, wherever
+the phone was used, so a text from the Greek number 2123456789 went into the
+conversation +1 212 345 6789. New texts go to the right number, which can
+split one person into two conversations. To see whether that happened:
+
+```
+omatel-agent repair-region
+```
+
+This changes nothing. It prints the region and counts the conversations to
+move, to merge into one that already has the right number, and to leave
+alone. Add `--show` to list them with their numbers (in a terminal only).
+Check that the region is yours; if not, set `region` in `settings.toml`.
+Then close Messages and run:
+
+```
+systemctl --user stop omatel-agent
+omatel-agent repair-region --apply
+systemctl --user start omatel-agent
+```
+
+- It refuses to run while the agent or an app has the messages open. If
+  something started the agent again, stop it and repeat.
+- It first copies the messages to `messages-before-repair-<time>.db` in
+  `~/.local/share/omatel`. The copy holds all your messages: delete it when
+  you're happy with the result. To go back, stop the agent, close Messages,
+  delete `messages.db-wal` and `messages.db-shm` if they're there, and
+  rename the copy to `messages.db`.
+- Conversations you started yourself, imported ones, and ones whose first
+  message was deleted are left alone: what is stored doesn't show whose
+  number it is. A number that came with its country code never moves.
+- The call log and the block list are not changed. Old calls keep the US
+  number. A number you blocked without its country code may need blocking
+  again.
+
 ## Contacts, khard and other tools
 
 The address book is a plain vCard folder (a vdir): one `.vcf` file per
