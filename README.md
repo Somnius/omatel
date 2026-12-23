@@ -123,8 +123,7 @@ systemctl --user start omatel-agent
 - No message is deleted. A text that the modem handed over again after the
   update is stored twice, and shows twice in the merged conversation.
 - The call log and the block list are not changed. Old calls keep the US
-  number. A number you blocked without its country code may need blocking
-  again.
+  number. A number you blocked without its country code stays blocked.
 
 ## Contacts, khard and other tools
 
