@@ -20,7 +20,11 @@
 //! - `participants.number` (`raw_number` stays: sending uses it);
 //! - `messages.conversation_id` and `messages.dedupe_key`; read flags and
 //!   `mm_path` are on the message and go with it;
-//! - `parts` and the search index hang on message IDs, which don't change.
+//! - `parts` and the search index hang on message IDs, which don't change;
+//!   no message is deleted, so nothing goes on the lists of deleted MMS
+//!   and files.
+//!
+//! A group's key holds several numbers and is left alone.
 //!
 //! The agent keeps its notifications by conversation ID in memory, and
 //! Messages keeps the open thread: [`repair_region`] refuses to run while
@@ -154,7 +158,8 @@ fn check_schema(conn: &Connection) -> Result<()> {
     let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
     if version as usize != messages::MIGRATIONS.len() {
         return Err(Error::Format(format!(
-            "database schema {version}, but this program repairs schema {}",
+            "database schema {version}, but this program repairs schema {} (an older one is \
+             updated when omatel-agent starts); nothing was changed",
             messages::MIGRATIONS.len()
         )));
     }
@@ -194,8 +199,9 @@ fn has_country_code(raw: &str) -> bool {
 
 fn plan(conn: &Connection, region: &str) -> Result<RegionPlan> {
     let mut plan = RegionPlan::default();
-    // `texted`: the first message is one the network brought (only those
-    // have a dedupe key), stored as the conversation was created.
+    // `texted`: the first message is a received SMS (only those have a
+    // dedupe key), stored as the conversation was created. A conversation
+    // that a received MMS started is left alone.
     let mut st = conn.prepare(
         "SELECT c.id, c.address, p.raw_number,
                 coalesce((SELECT m.dedupe_key IS NOT NULL
@@ -288,8 +294,9 @@ fn move_dedupe_keys(conn: &Connection, r: &Rekey) -> rusqlite::Result<()> {
     Ok(())
 }
 
-/// Join `old` into `into`, losing nothing the owner set: pinned or muted if
-/// either was, archived only if both were, and both drafts.
+/// Join `old` into `into`, keeping what the owner set: pinned or muted if
+/// either was, archived only if both were, and both drafts. With two titles
+/// the one of `into` stays.
 fn merge(conn: &Connection, old: i64, into: i64) -> rusqlite::Result<()> {
     conn.execute(
         "UPDATE messages SET conversation_id = ?2 WHERE conversation_id = ?1",
@@ -318,7 +325,7 @@ fn merge(conn: &Connection, old: i64, into: i64) -> rusqlite::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{MessageStore, NewIncoming};
+    use crate::{Direction, MessageState, MessageStore, NewIncoming, NewMms, NewPart};
 
     // libphonenumber's example numbers for Greece, as the network gives
     // them there, with the key the US reading gave and the right one.
@@ -390,10 +397,15 @@ mod tests {
     fn dump(path: &Path) -> String {
         let c = Connection::open(path).unwrap();
         let mut out = String::new();
-        for t in ["conversations", "participants", "messages", "parts"] {
-            let mut st = c
-                .prepare(&format!("SELECT * FROM {t} ORDER BY id"))
-                .unwrap();
+        for t in [
+            "conversations",
+            "participants",
+            "messages",
+            "parts",
+            "mms_forgotten",
+            "files_forgotten",
+        ] {
+            let mut st = c.prepare(&format!("SELECT * FROM {t} ORDER BY 1")).unwrap();
             let n = st.column_count();
             let mut rows = st.query([]).unwrap();
             while let Some(r) = rows.next().unwrap() {
@@ -762,10 +774,55 @@ mod tests {
     fn refuses_another_schema() {
         let db = Db::new();
         db.text(FIXED[1], FIXED[0], "a", 1);
-        db.sql("PRAGMA user_version = 2");
-        let before = db.dump();
-        assert!(plan_region_repair(&db.path(), "GR").is_err());
-        assert!(repair_region(&db.path(), "GR").is_err());
-        assert_eq!(db.dump(), before);
+        let latest = messages::MIGRATIONS.len();
+        for version in [latest - 1, latest + 1] {
+            db.sql(&format!("PRAGMA user_version = {version}"));
+            let before = db.dump();
+            assert!(plan_region_repair(&db.path(), "GR").is_err());
+            assert!(repair_region(&db.path(), "GR").is_err());
+            assert_eq!(db.dump(), before);
+        }
+    }
+
+    #[test]
+    fn a_picture_message_goes_along() {
+        let db = Db::new();
+        let [raw, us, gr] = FIXED;
+        let old = db.text(us, raw, "before", 1_000);
+        let new = db.text(gr, raw, "after", 2_000);
+        assert_ne!(old, new);
+        let store = db.store();
+        let mms = NewMms {
+            conversation: old,
+            direction: Direction::In,
+            sender: "",
+            body: "",
+            at: 1_500,
+            sent_at: Some(1_500),
+            state: MessageState::Received,
+            mms_path: "/org/ofono/mms/modemmanager/1",
+        };
+        let part = NewPart {
+            mime: "image/jpeg".into(),
+            file: "parts/1/a.jpg".into(),
+            size: 3,
+        };
+        let id = store.insert_mms(&mms, &[part]).unwrap().unwrap();
+        drop(store);
+        assert_eq!(db.repair(), [0, 1, 0]);
+        let store = db.store();
+        let m = store.by_mms_path(mms.mms_path).unwrap().unwrap();
+        assert_eq!((m.id, m.conversation_id), (id, new));
+        assert_eq!(store.parts(id).unwrap().len(), 1);
+        drop(store);
+        let forgotten: i64 = Connection::open(db.path())
+            .unwrap()
+            .query_row(
+                "SELECT (SELECT count(*) FROM mms_forgotten) + (SELECT count(*) FROM files_forgotten)",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(forgotten, 0);
     }
 }

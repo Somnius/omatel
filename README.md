@@ -90,7 +90,8 @@ omatel-agent repair-region
 This changes nothing. It prints the region and counts the conversations to
 move, to merge into one that already has the right number, and to leave
 alone. Add `--show` to list them with their numbers (in a terminal only).
-Check that the region is yours.
+Check that the region is yours: without a setting it comes from the
+terminal's language settings or the time zone.
 
 First set your country in `~/.config/omatel/settings.toml`, for example
 `region = "GR"`, or update Messages and Phone to versions built on this
@@ -113,12 +114,15 @@ systemctl --user start omatel-agent
   something started the agent again, stop it and repeat.
 - It first copies the messages to `messages-before-repair-<time>.db` in
   `~/.local/share/omatel`. The copy holds all your messages: delete it when
-  you're happy with the result. To go back, stop the agent, close Messages,
-  delete `messages.db-wal` and `messages.db-shm` if they're there, and
+  you're happy with the result. Pictures aren't in it, they stay in
+  `parts/`: go back soon if you have to, because messages that came in
+  after the copy, and their pictures, are gone then. To go back, stop the
+  agent, close Messages, delete `messages.db-wal` and `messages.db-shm` if they're there, and
   rename the copy to `messages.db`.
-- Conversations you started yourself, imported ones, and ones whose first
-  message was deleted are left alone: what is stored doesn't show whose
-  number it is. A number that came with `+` or `00`, or as 1 and ten digits
+- Conversations you started yourself, imported ones, ones that began with a
+  picture message, and ones whose first message was deleted are left alone:
+  what is stored doesn't show whose number it is. Group conversations are
+  left alone too, and the report doesn't count them. A number that came with `+` or `00`, or as 1 and ten digits
   (a whole US number), never moves.
 - No message is deleted. A text that the modem handed over again after the
   update is stored twice, and shows twice in the merged conversation.
