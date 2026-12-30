@@ -25,7 +25,7 @@ use the crates as git dependencies pinned to an omatel release tag.
   ordinary GTK applications and start only when opened. The agent's API
   is the contract with the apps and with the shell; `omatel-api`
   documents it:
-  - **`org.omamobile.Phone1`:** Dial, Answer, Decline, Hangup, SendDtmf,
+  - **`org.omamobile.Phone1`:** Dial, Answer, Decline, Hangup, SilenceRing, SendDtmf,
     SetMute, SetRoute, ListCalls, MarkMissedSeen; the IncomingCall,
     CallStateChanged and CallLogChanged signals; and the ModemState,
     EmergencyNumbers, Muted, Route, AudioRouting and MissedCalls
