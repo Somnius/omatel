@@ -86,6 +86,8 @@ async fn rig_with(locked: bool, inline_reply: bool) -> Rig {
         dnd_path: dir.path().join("omarchy/notifications.json"),
         mms_units: Vec::new(),
         mms_timeout: Duration::from_secs(2),
+        ims: false,
+        call_profile: None,
     };
     let sys = system.connect().await.unwrap();
     let ses = session.connect().await.unwrap();
@@ -343,7 +345,17 @@ async fn outgoing_call_with_post_dial_tones() {
 #[tokio::test]
 async fn emergency_numbers_are_refused_and_never_reach_the_modem() {
     let r = rig().await;
-    for n in ["911", "112", "999", "911,1"] {
+    for n in [
+        "911",
+        "112",
+        "999",
+        "911,1",
+        "+112",
+        "#31#112",
+        "#31##31#112",
+        "#31#+112",
+        "+#31#112",
+    ] {
         let e = r.phone.dial(n).await.unwrap_err();
         assert!(e.to_string().contains("EmergencyUnsupported"), "{n}: {e}");
     }
@@ -618,6 +630,8 @@ async fn modem_appearing_later_and_open_conversation() {
         dnd_path: dir.path().join("omarchy/notifications.json"),
         mms_units: Vec::new(),
         mms_timeout: Duration::from_secs(2),
+        ims: false,
+        call_profile: None,
     };
     let (sys, ses) = (
         system.connect().await.unwrap(),
@@ -926,6 +940,21 @@ async fn muted_only_if_the_microphone_is() {
     assert!(!r.phone.muted().await.unwrap());
     assert!(!announced_muted(&mut changes).await);
     assert_eq!(audio.mutes(), vec![true, true, false, true, false]);
+    // callaudiod hangs: that is no answer either, after a few seconds, and
+    // the next request gets through.
+    for mute in [true, false] {
+        audio.set_answer(Answer::Yes);
+        r.phone.set_mute(true).await.unwrap();
+        assert!(announced_muted(&mut changes).await);
+        audio.set_answer(Answer::Never);
+        let asked = std::time::Instant::now();
+        let limit = Duration::from_secs(10);
+        let answer = tokio::time::timeout(limit, r.phone.set_mute(mute)).await;
+        assert!(answer.expect("SetMute gives up").is_err());
+        assert!(asked.elapsed() >= Duration::from_secs(2));
+        assert!(!r.phone.muted().await.unwrap());
+        assert!(!announced_muted(&mut changes).await);
+    }
 
     // callaudiod ended while the microphone was muted.
     audio.set_answer(Answer::Yes);
