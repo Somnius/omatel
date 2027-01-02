@@ -93,11 +93,12 @@ alone. Add `--show` to list them with their numbers (in a terminal only).
 Check that the region is yours: without a setting it comes from the
 terminal's language settings or the time zone.
 
-First set your country in `~/.config/omatel/settings.toml`, for example
-`region = "GR"`, or update Messages and Phone to versions built on this
-omatel. Older ones read the setting but not the time zone: without it they
-can start a new conversation under the US number for the same person, which
-this command then leaves alone. Then close Messages and run:
+Then set your own country in `~/.config/omatel/settings.toml`, for example
+`region = "GR"`. `--apply` refuses without it: a guess is wrong when you're
+traveling, and your conversations would move to numbers in that country. The
+setting also helps older versions of Messages and Phone, which don't use the
+time zone and can start a new conversation under the US number for the same
+person, which this command then leaves alone. Close Messages and run:
 
 ```
 systemctl --user stop omatel-agent
@@ -105,11 +106,16 @@ omatel-agent repair-region --apply
 systemctl --user start omatel-agent
 ```
 
-- If this phone was ever used with a US or Canadian SIM, conversations from
-  then can be with real US numbers. The report counts the ones to move or
-  merge that are also valid US numbers, and `--show` marks them. Many
-  numbers are valid in both countries, so look at who they are: if one is
-  really a US number, don't use `--apply`, which moves them all.
+- Numbers that are also valid as dialed in the US are left alone, because
+  on a phone that was once used with a US or Canadian SIM they can be right
+  as they are. The report counts them and `--show` lists them, with the
+  number they have now. If none of these conversations is really with that
+  number, add `--also-us` to the report and to `--apply` to take them along.
+  It takes all of them, so leave it out if one is right.
+- In a rare case the right number of one conversation is the number another
+  one has now, by mistake (one that starts with 011, for example). The first
+  is then counted as not clear and stays. The other one only moves with
+  `--also-us`; after that, run the command again to move the first.
 - It refuses to run while the agent or an app has the messages open. If
   something started the agent again, stop it and repeat.
 - It first copies the messages to `messages-before-repair-<time>.db` in
@@ -122,8 +128,11 @@ systemctl --user start omatel-agent
 - Conversations you started yourself, imported ones, ones that began with a
   picture message, and ones whose first message was deleted are left alone:
   what is stored doesn't show whose number it is. Group conversations are
-  left alone too, and the report doesn't count them. A number that came with `+` or `00`, or as 1 and ten digits
-  (a whole US number), never moves.
+  left alone too, and the report doesn't count them. A number that came with
+  `+` or `00`, or as 1 and ten digits (a whole US number), never moves.
+- Only the number that started a conversation is stored. If two people's
+  messages are already in one conversation, they stay together and move
+  together. With `--also-us`, look through those conversations first.
 - No message is deleted. A text that the modem handed over again after the
   update is stored twice, and shows twice in the merged conversation.
 - The call log and the block list are not changed. Old calls keep the US

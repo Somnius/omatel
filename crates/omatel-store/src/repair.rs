@@ -12,7 +12,13 @@
 //! person, a number as the network gave it, without a country code, whose
 //! key is the US reading of it. The schema keeps one number as given per
 //! conversation, from whoever started it, so a conversation the owner
-//! started doesn't say how the other side's texts came in: it stays.
+//! started doesn't say how the other side's texts came in: it stays. So
+//! does one that would go to a key another misread conversation has now:
+//! the two would end up as one person. Once that other one has moved, the
+//! next run can move it.
+//!
+//! A number that is also valid read the US way may be right as it is, on a
+//! phone that was used with a US SIM: those move only when asked to.
 //!
 //! What follows a conversation:
 //! - `conversations`: `address`; in a merge also title, pin, mute,
@@ -30,6 +36,7 @@
 //! Messages keeps the open thread: [`repair_region`] refuses to run while
 //! any program has the database open.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -54,8 +61,9 @@ pub struct Rekey {
 }
 
 impl Rekey {
-    /// The number exists in the US or Canada too. On a phone that was used
-    /// with a SIM from there it may be right as it is; nothing stored says.
+    /// The number is valid read the US way too (one in the US or Canada, or
+    /// one abroad after 011). On a phone that was used with a SIM from
+    /// there it may be right as it is; nothing stored says.
     pub fn valid_us(&self) -> bool {
         number::to_valid_e164(&self.raw, "US").is_some()
     }
@@ -67,8 +75,12 @@ pub struct RegionPlan {
     pub moves: Vec<Rekey>,
     /// Join the conversation that already has the right key.
     pub merges: Vec<Rekey>,
-    /// Left alone: the stored data doesn't show who the number is.
+    /// Left alone: the stored data doesn't show who the number is, or the
+    /// right key is the one another misread conversation has now.
     pub unclear: Vec<Rekey>,
+    /// Left alone because they are valid US numbers too, unless asked to
+    /// take those along.
+    pub maybe_us: Vec<Rekey>,
 }
 
 impl RegionPlan {
@@ -84,22 +96,26 @@ impl RegionPlan {
 }
 
 /// What [`repair_region`] would do. Changes nothing, and may run next to
-/// the agent and the apps.
-pub fn plan_region_repair(db: &Path, region: &str) -> Result<RegionPlan> {
+/// the agent and the apps. `also_us`: numbers that are valid in the US too.
+pub fn plan_region_repair(db: &Path, region: &str, also_us: bool) -> Result<RegionPlan> {
     let conn = open_existing(db)?;
     conn.pragma_update(None, "query_only", "ON")?;
     check_schema(&conn)?;
-    plan(&conn, region)
+    plan(&conn, region, also_us)
 }
 
 /// Move and merge, in one transaction, after copying the database to a new
 /// file next to it. Returns what was done and the copy (None when there was
 /// nothing to do). Fails, changing nothing, when another program has the
 /// database open; none can open it until this is done.
-pub fn repair_region(db: &Path, region: &str) -> Result<(RegionPlan, Option<PathBuf>)> {
+pub fn repair_region(
+    db: &Path,
+    region: &str,
+    also_us: bool,
+) -> Result<(RegionPlan, Option<PathBuf>)> {
     let mut conn = open_alone(db)?;
     check_schema(&conn)?;
-    let plan = plan(&conn, region)?;
+    let plan = plan(&conn, region, also_us)?;
     if plan.nothing_to_do() {
         return Ok((plan, None));
     }
@@ -197,8 +213,7 @@ fn has_country_code(raw: &str) -> bool {
     raw.contains(['+', '＋']) || digits(raw).starts_with("00")
 }
 
-fn plan(conn: &Connection, region: &str) -> Result<RegionPlan> {
-    let mut plan = RegionPlan::default();
+fn plan(conn: &Connection, region: &str, also_us: bool) -> Result<RegionPlan> {
     // `texted`: the first message is a received SMS (only those have a
     // dedupe key), stored as the conversation was created. A conversation
     // that a received MMS started is left alone.
@@ -222,6 +237,7 @@ fn plan(conn: &Connection, region: &str) -> Result<RegionPlan> {
             r.get::<_, bool>(3)?,
         ))
     })?;
+    let mut misread = Vec::new();
     for row in rows {
         let (mut r, texted) = row?;
         // A group's address is several numbers: never the US reading of one.
@@ -235,11 +251,20 @@ fn plan(conn: &Connection, region: &str) -> Result<RegionPlan> {
             Some(to) if to != r.from => r.to = to,
             _ => continue,
         }
+        misread.push((r, texted));
+    }
+
+    let taken: HashSet<String> = misread.iter().map(|(r, _)| r.from.clone()).collect();
+    let mut plan = RegionPlan::default();
+    for (r, texted) in misread {
         // US networks also give 1 and ten digits, without the plus: that
         // can be a whole US number or a national one here.
         let whole_us_number = r.from.strip_prefix('+') == Some(digits(&r.raw).as_str());
-        if !texted || whole_us_number {
+        // Whoever has the right key now is someone else, read wrongly too.
+        if !texted || whole_us_number || taken.contains(&r.to) {
             plan.unclear.push(r);
+        } else if !also_us && r.valid_us() {
+            plan.maybe_us.push(r);
         } else if find(conn, &r.to)?.is_some() || plan.moves.iter().any(|m| m.to == r.to) {
             plan.merges.push(r);
         } else {
@@ -360,11 +385,13 @@ mod tests {
             let m = text(key, raw, body, sent_at);
             self.store().insert_incoming(&m).unwrap().unwrap().0
         }
+        /// With the numbers that are valid in the US too: the two above are
+        /// a mobile that isn't and a landline that is.
         fn plan(&self, region: &str) -> [usize; 3] {
-            counts(&plan_region_repair(&self.path(), region).unwrap())
+            counts(&plan_region_repair(&self.path(), region, true).unwrap())
         }
         fn repair(&self) -> [usize; 3] {
-            counts(&repair_region(&self.path(), "GR").unwrap().0)
+            counts(&repair_region(&self.path(), "GR", true).unwrap().0)
         }
         fn copies(&self) -> Vec<PathBuf> {
             std::fs::read_dir(self.dir.path())
@@ -547,7 +574,7 @@ mod tests {
         let key = number::normalize("01134960123", "US");
         assert_eq!(key, "+34960123");
         db.text(&key, "01134960123", "a", 1);
-        let (p, _) = repair_region(&db.path(), "GB").unwrap();
+        let (p, _) = repair_region(&db.path(), "GB", true).unwrap();
         assert_eq!(counts(&p), [1, 0, 0]);
         assert_eq!(p.moves[0].to, "+441134960123");
     }
@@ -589,10 +616,10 @@ mod tests {
         assert_eq!(number::normalize(raw, "US"), "+12025550100");
         db.text("+12025550100", raw, "a", 1);
         let before = db.dump();
-        let p = plan_region_repair(&db.path(), "AT").unwrap();
+        let p = plan_region_repair(&db.path(), "AT", true).unwrap();
         assert_eq!(counts(&p), [0, 0, 1]);
         assert_eq!(p.unclear[0].to, "+4312025550100");
-        let (p, copy) = repair_region(&db.path(), "AT").unwrap();
+        let (p, copy) = repair_region(&db.path(), "AT", true).unwrap();
         assert_eq!((counts(&p), copy), ([0, 0, 1], None));
         assert_eq!(db.dump(), before);
     }
@@ -602,13 +629,120 @@ mod tests {
         let db = Db::new();
         db.text(FIXED[1], FIXED[0], "a", 1);
         db.text(MOBILE[1], MOBILE[0], "b", 2);
-        let p = plan_region_repair(&db.path(), "GR").unwrap();
+        let p = plan_region_repair(&db.path(), "GR", true).unwrap();
         assert_eq!((counts(&p), p.valid_us()), ([2, 0, 0], 1));
         // One to merge counts as well.
         db.text(FIXED[2], FIXED[0], "c", 3);
-        let p = plan_region_repair(&db.path(), "GR").unwrap();
+        let p = plan_region_repair(&db.path(), "GR", true).unwrap();
         assert_eq!((counts(&p), p.valid_us()), ([1, 1, 0], 1));
         assert!(p.merges[0].valid_us() && !p.moves[0].valid_us());
+    }
+
+    /// A phone in Italy. Rome's number reads as a US one. Turin's starts
+    /// with 011, the US international prefix, so it reads as Rome's.
+    const ROME: [&str; 3] = ["0612345", "+10612345", "+390612345"];
+    const TURIN: [&str; 3] = ["011390612345", "+390612345", "+39011390612345"];
+
+    fn texts_of(db: &Db, key: &str) -> Vec<String> {
+        let s = db.store();
+        let Some(c) = s.find_conversation(key).unwrap() else {
+            return Vec::new();
+        };
+        let list = s.messages(c, 9, None).unwrap();
+        let mut bodies: Vec<_> = list.into_iter().map(|m| m.body).collect();
+        bodies.sort();
+        bodies
+    }
+
+    #[test]
+    fn never_moves_into_a_conversation_that_is_misread_too() {
+        for raw in [ROME, TURIN] {
+            assert_eq!(number::normalize(raw[0], "US"), raw[1]);
+            assert_eq!(number::normalize(raw[0], "IT"), raw[2]);
+        }
+        let all = [
+            (ROME[1], ROME[0], "rome"),
+            (TURIN[1], TURIN[0], "turin old"),
+            (TURIN[2], TURIN[0], "turin new"),
+        ];
+        // In every order, and without the conversation under Turin's right
+        // key: then Turin's moves instead of merging.
+        let orders: [&[usize]; 8] = [
+            &[0, 1, 2],
+            &[0, 2, 1],
+            &[1, 0, 2],
+            &[1, 2, 0],
+            &[2, 0, 1],
+            &[2, 1, 0],
+            &[0, 1],
+            &[1, 0],
+        ];
+        for order in orders {
+            let db = Db::new();
+            for (at, i) in order.iter().enumerate() {
+                let (key, raw, body) = all[*i];
+                db.text(key, raw, body, at as i64 + 1);
+            }
+            let run = || repair_region(&db.path(), "IT", true).unwrap().0;
+            let turin: &[&str] = match order.len() {
+                3 => &["turin new", "turin old"],
+                _ => &["turin old"],
+            };
+            let first = run();
+            assert_eq!(first.unclear.len(), 1, "{order:?}");
+            assert_eq!(first.unclear[0].raw, ROME[0]);
+            assert_eq!(texts_of(&db, ROME[1]), ["rome"], "{order:?}");
+            assert_eq!(texts_of(&db, TURIN[2]), turin, "{order:?}");
+            assert!(texts_of(&db, ROME[2]).is_empty());
+            // Rome's key is free now.
+            assert_eq!(counts(&run()), [1, 0, 0], "{order:?}");
+            assert_eq!(texts_of(&db, ROME[2]), ["rome"], "{order:?}");
+            assert_eq!(texts_of(&db, TURIN[2]), turin, "{order:?}");
+            assert!(run().nothing_to_do());
+        }
+    }
+
+    #[test]
+    fn a_misread_conversation_that_stays_keeps_others_out() {
+        // Turin's stays because the owner started it, or because its number
+        // is also valid read the US way. Rome's must not join it.
+        for started_by_owner in [true, false] {
+            let db = Db::new();
+            db.text(ROME[1], ROME[0], "rome", 1);
+            if started_by_owner {
+                let s = db.store();
+                let c = s.conversation_for(TURIN[1], &[TURIN[0]]).unwrap();
+                s.insert_outgoing(c, "turin").unwrap();
+            } else {
+                db.text(TURIN[1], TURIN[0], "turin", 2);
+            }
+            let before = db.dump();
+            let (p, copy) = repair_region(&db.path(), "IT", started_by_owner).unwrap();
+            assert_eq!((p.nothing_to_do(), copy), (true, None));
+            assert_eq!(p.unclear[0].raw, ROME[0]);
+            assert_eq!(db.dump(), before);
+        }
+    }
+
+    #[test]
+    fn leaves_numbers_that_are_valid_in_the_us_too_unless_asked() {
+        let db = Db::new();
+        db.text(FIXED[1], FIXED[0], "a", 1);
+        db.text(MOBILE[1], MOBILE[0], "b", 2);
+        // One to merge is left as well.
+        db.text(FIXED[2], FIXED[0], "c", 3);
+        let p = plan_region_repair(&db.path(), "GR", false).unwrap();
+        assert_eq!((counts(&p), p.valid_us()), ([1, 0, 0], 0));
+        assert_eq!(p.maybe_us.len(), 1);
+        assert_eq!(p.maybe_us[0].raw, FIXED[0]);
+        assert_eq!(repair_region(&db.path(), "GR", false).unwrap().0, p);
+        assert_eq!(texts_of(&db, FIXED[1]), ["a"]);
+        assert_eq!(texts_of(&db, MOBILE[2]), ["b"]);
+        assert_eq!(texts_of(&db, FIXED[2]), ["c"]);
+
+        let (p, _) = repair_region(&db.path(), "GR", true).unwrap();
+        assert_eq!((counts(&p), p.maybe_us.len()), ([0, 1, 0], 0));
+        assert_eq!(texts_of(&db, FIXED[2]), ["a", "c"]);
     }
 
     #[test]
@@ -659,7 +793,7 @@ mod tests {
         let db = Db::new();
         db.text(FIXED[1], FIXED[0], "a", 1);
         assert_eq!(db.plan("US"), [0, 0, 0]);
-        let (p, copy) = repair_region(&db.path(), "US").unwrap();
+        let (p, copy) = repair_region(&db.path(), "US", true).unwrap();
         assert_eq!((counts(&p), copy), ([0, 0, 0], None));
     }
 
@@ -673,7 +807,7 @@ mod tests {
         assert_eq!(db.dump(), before);
         assert!(db.copies().is_empty());
         let none = db.dir.path().join("none.db");
-        assert!(plan_region_repair(&none, "GR").is_err());
+        assert!(plan_region_repair(&none, "GR", true).is_err());
         assert!(!none.exists());
     }
 
@@ -701,7 +835,9 @@ mod tests {
              BEGIN SELECT RAISE(ABORT, 'broken'); END;",
         );
         let before = db.dump();
-        let e = repair_region(&db.path(), "GR").unwrap_err().to_string();
+        let e = repair_region(&db.path(), "GR", true)
+            .unwrap_err()
+            .to_string();
         assert!(e.contains("broken"), "{e}");
         assert_eq!(db.dump(), before);
     }
@@ -712,7 +848,7 @@ mod tests {
         let db = Db::new();
         db.text(FIXED[1], FIXED[0], "find me", 1);
         let before = db.dump();
-        let (_, copy) = repair_region(&db.path(), "GR").unwrap();
+        let (_, copy) = repair_region(&db.path(), "GR", true).unwrap();
         let copy = copy.unwrap();
         assert_eq!(copy.parent(), Some(db.dir.path()));
         assert_eq!(dump(&copy), before);
@@ -742,7 +878,9 @@ mod tests {
         db.text(FIXED[1], FIXED[0], "a", 1);
         let before = db.dump();
         let agent = db.store();
-        let e = repair_region(&db.path(), "GR").unwrap_err().to_string();
+        let e = repair_region(&db.path(), "GR", true)
+            .unwrap_err()
+            .to_string();
         assert!(e.contains("another program"), "{e}");
         assert_eq!(db.dump(), before);
         assert!(db.copies().is_empty());
@@ -778,8 +916,8 @@ mod tests {
         for version in [latest - 1, latest + 1] {
             db.sql(&format!("PRAGMA user_version = {version}"));
             let before = db.dump();
-            assert!(plan_region_repair(&db.path(), "GR").is_err());
-            assert!(repair_region(&db.path(), "GR").is_err());
+            assert!(plan_region_repair(&db.path(), "GR", true).is_err());
+            assert!(repair_region(&db.path(), "GR", true).is_err());
             assert_eq!(db.dump(), before);
         }
     }

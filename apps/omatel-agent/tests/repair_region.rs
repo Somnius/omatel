@@ -26,9 +26,12 @@ fn repair(dir: &tempfile::TempDir, region: &str, args: &[&str]) -> Output {
 fn report_refuse_apply() {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("omatel/messages.db");
-    let none = repair(&dir, "GR", &["--apply"]);
-    assert!(none.status.success());
-    assert!(!db.exists());
+    let settings = dir.path().join("omatel/settings.toml");
+    for args in [&[][..], &["--apply"]] {
+        let none = repair(&dir, "GR", args);
+        assert_eq!(none.status.success(), args.is_empty());
+        assert!(!db.exists());
+    }
 
     let store = MessageStore::open(&db).unwrap();
     store
@@ -51,23 +54,34 @@ fn report_refuse_apply() {
     };
 
     // In the US there is nothing to do, whoever has the database open.
-    let (ok, text) = run_in("US", &["--apply"]);
+    let (ok, text) = run_in("US", &[]);
     assert!(ok && text.contains("Nothing to do"), "{text}");
     let mut run = |args: &[&str]| run_in("GR", args);
 
     // The report, next to a program that has the database open.
     let (ok, text) = run(&[]);
     assert!(ok, "{text}");
-    assert!(text.contains("Region: GR\nTo move: 1\nTo merge: 0\n"));
-    assert!(text.contains("also valid US numbers: 1\n"), "{text}");
-    // The apps need the setting; it goes quiet once that is there.
-    assert!(text.contains("set region = \"GR\""), "{text}");
-    let settings = dir.path().join("omatel/settings.toml");
+    assert!(text.contains("GR is a guess"), "{text}");
+    assert!(text.contains("To move: 0\nTo merge: 0\n"), "{text}");
+    assert!(
+        text.contains("also valid as dialed in the US: 1\n"),
+        "{text}"
+    );
+    let (ok, text) = run(&["--also-us"]);
+    assert!(ok && text.contains("To move: 1\nTo merge: 0\n"), "{text}");
+    assert!(
+        text.contains("Of these, also valid as dialed in the US: 1\n"),
+        "{text}"
+    );
+    // --apply doesn't take a guess, or a setting that isn't a country.
+    for set in ["", "region = \"\"\n", "region = \"Greece\"\n"] {
+        std::fs::write(&settings, set).unwrap();
+        let (ok, text) = run(&["--apply", "--also-us"]);
+        assert!(!ok && text.contains("no region is set"), "{text}");
+    }
     std::fs::write(&settings, "region = \"GR\"\n").unwrap();
     let (ok, text) = run(&[]);
-    assert!(ok && text.contains("To move: 1\n"), "{text}");
-    assert!(!text.contains("No region is set"), "{text}");
-    std::fs::remove_file(&settings).unwrap();
+    assert!(ok && text.contains("Region: GR\nTo move: 0\n"), "{text}");
     assert!(find(0));
     // --apply is refused then, and --show without a terminal always.
     let (ok, text) = run(&["--apply"]);
@@ -77,9 +91,11 @@ fn report_refuse_apply() {
     assert!(find(0));
     drop(store);
 
+    // The number is a valid US one too: it takes the option.
     let (ok, text) = run(&["--apply"]);
+    assert!(ok && text.contains("Nothing to do"), "{text}");
+    let (ok, text) = run(&["--apply", "--also-us"]);
     assert!(ok && text.contains("Moved: 1\n"), "{text}");
-    assert!(text.contains("set region = \"GR\""), "{text}");
     let store = MessageStore::open(&db).unwrap();
     assert_eq!(store.find_conversation(KEYS[0]).unwrap(), None);
     assert!(store.find_conversation(KEYS[1]).unwrap().is_some());
