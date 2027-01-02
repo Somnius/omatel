@@ -345,7 +345,17 @@ async fn outgoing_call_with_post_dial_tones() {
 #[tokio::test]
 async fn emergency_numbers_are_refused_and_never_reach_the_modem() {
     let r = rig().await;
-    for n in ["911", "112", "999", "911,1"] {
+    for n in [
+        "911",
+        "112",
+        "999",
+        "911,1",
+        "+112",
+        "#31#112",
+        "#31##31#112",
+        "#31#+112",
+        "+#31#112",
+    ] {
         let e = r.phone.dial(n).await.unwrap_err();
         assert!(e.to_string().contains("EmergencyUnsupported"), "{n}: {e}");
     }
